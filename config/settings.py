@@ -2,6 +2,7 @@
 """
 Django settings for config project.
 Fuel Route Optimizer
+Configured for local development and Vercel production deployment.
 """
 
 import os
@@ -21,16 +22,12 @@ load_dotenv(BASE_DIR / ".env")
 
 
 # --------------------------------------------------
-# SECURITY SETTINGS
+# ENVIRONMENT HELPERS
 # --------------------------------------------------
-
-DEBUG = os.getenv("DJANGO_DEBUG", "True").lower() in (
-    "true", "1", "yes"
-)
-
 
 def _environment_int(name, default, minimum=0):
     value = os.getenv(name, str(default))
+
     try:
         result = int(value)
     except ValueError as exc:
@@ -47,16 +44,45 @@ def _environment_int(name, default, minimum=0):
 
 
 def _environment_bool(name, default):
-    return os.getenv(name, str(default)).lower() in ("true", "1", "yes")
+    return os.getenv(
+        name, str(default)
+    ).lower() in ("true", "1", "yes")
 
 
-SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "").strip()
+def _get_host(value):
+    """Convert a URL or hostname into a Django hostname."""
+    value = value.strip()
+
+    if not value:
+        return None
+
+    value = value.replace("https://", "").replace("http://", "")
+    return value.split("/")[0].split(":")[0]
+
+
+# --------------------------------------------------
+# SECURITY SETTINGS
+# --------------------------------------------------
+
+IS_VERCEL = os.getenv("VERCEL", "").lower() == "1"
+
+DEBUG = _environment_bool(
+    "DJANGO_DEBUG",
+    not IS_VERCEL,
+)
+
+SECRET_KEY = os.getenv(
+    "DJANGO_SECRET_KEY", ""
+).strip()
+
 if not SECRET_KEY:
     if not DEBUG:
         raise ImproperlyConfigured(
-            "DJANGO_SECRET_KEY must be set when DJANGO_DEBUG is false."
+            "DJANGO_SECRET_KEY must be configured in Vercel."
         )
+
     SECRET_KEY = "django-insecure-development-only-key"
+
 
 if not DEBUG and (
     len(SECRET_KEY) < 50
@@ -64,63 +90,176 @@ if not DEBUG and (
     or SECRET_KEY.startswith("django-insecure-")
 ):
     raise ImproperlyConfigured(
-        "DJANGO_SECRET_KEY must be a unique, randomly generated value "
-        "of at least 50 characters when DJANGO_DEBUG is false."
+        "DJANGO_SECRET_KEY must be a unique, randomly generated "
+        "value of at least 50 characters."
     )
+
+
+# --------------------------------------------------
+# ALLOWED HOSTS - LOCALHOST + VERCEL
+# --------------------------------------------------
+
+ALLOWED_HOSTS = []
+
+if DEBUG:
+    ALLOWED_HOSTS.extend([
+        "localhost",
+        "127.0.0.1",
+    ])
+
+
+# Vercel deployment hostname
+vercel_url = _get_host(os.getenv("VERCEL_URL", ""))
+
+if vercel_url:
+    ALLOWED_HOSTS.append(vercel_url)
+
+
+# Vercel production domain
+vercel_production_url = _get_host(
+    os.getenv("VERCEL_PROJECT_PRODUCTION_URL", "")
+)
+
+if vercel_production_url:
+    ALLOWED_HOSTS.append(vercel_production_url)
+
+
+# Additional custom domains
+custom_hosts = os.getenv(
+    "DJANGO_ALLOWED_HOSTS", ""
+).split(",")
+
+ALLOWED_HOSTS.extend(
+    host
+    for host in (_get_host(item) for item in custom_hosts)
+    if host
+)
+
+ALLOWED_HOSTS = list(set(ALLOWED_HOSTS))
+
+
+# --------------------------------------------------
+# CSRF TRUSTED ORIGINS
+# --------------------------------------------------
+
+CSRF_TRUSTED_ORIGINS = []
+
+if DEBUG:
+    CSRF_TRUSTED_ORIGINS.extend([
+        "http://localhost",
+        "http://127.0.0.1",
+    ])
+
+
+if vercel_url:
+    CSRF_TRUSTED_ORIGINS.append(
+        f"https://{vercel_url}"
+    )
+
+if vercel_production_url:
+    CSRF_TRUSTED_ORIGINS.append(
+        f"https://{vercel_production_url}"
+    )
+
+
+custom_origins = os.getenv(
+    "DJANGO_CSRF_TRUSTED_ORIGINS", ""
+).split(",")
+
+CSRF_TRUSTED_ORIGINS.extend(
+    origin.strip().rstrip("/")
+    for origin in custom_origins
+    if origin.strip()
+)
+
+
+# --------------------------------------------------
+# HTTPS AND PROXY SETTINGS
+# --------------------------------------------------
+
+SECURE_PROXY_SSL_HEADER = (
+    "HTTP_X_FORWARDED_PROTO",
+    "https",
+)
 
 SECURE_SSL_REDIRECT = _environment_bool(
     "DJANGO_SECURE_SSL_REDIRECT",
     not DEBUG,
 )
+
 SECURE_HSTS_SECONDS = _environment_int(
     "DJANGO_SECURE_HSTS_SECONDS",
     "0" if DEBUG else "31536000",
 )
+
 SECURE_HSTS_INCLUDE_SUBDOMAINS = _environment_bool(
     "DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS",
     not DEBUG,
 )
+
 SECURE_HSTS_PRELOAD = _environment_bool(
     "DJANGO_SECURE_HSTS_PRELOAD",
     False,
 )
+
 SESSION_COOKIE_SECURE = _environment_bool(
     "DJANGO_SESSION_COOKIE_SECURE",
     not DEBUG,
 )
+
 CSRF_COOKIE_SECURE = _environment_bool(
     "DJANGO_CSRF_COOKIE_SECURE",
     not DEBUG,
 )
 
-ALLOWED_HOSTS = [
-    host.strip()
-    for host in os.getenv(
-        "DJANGO_ALLOWED_HOSTS",
-        "localhost,127.0.0.1"
-    ).split(",")
-    if host.strip()
-]
+SECURE_CONTENT_TYPE_NOSNIFF = True
 
-# API key authentication:
-# Keep false during local development.
-# Set API_REQUIRE_KEY=true before deployment.
-API_REQUIRE_KEY = os.getenv(
-    "API_REQUIRE_KEY", "false"
-).lower() in ("true", "1", "yes")
+X_FRAME_OPTIONS = "DENY"
 
-API_ACCESS_KEY = os.getenv("API_ACCESS_KEY", "").strip()
+
+# --------------------------------------------------
+# API KEY AUTHENTICATION
+# --------------------------------------------------
+
+API_REQUIRE_KEY = _environment_bool(
+    "API_REQUIRE_KEY",
+    not DEBUG,
+)
+
+API_ACCESS_KEY = os.getenv(
+    "API_ACCESS_KEY", ""
+).strip()
+
+if API_REQUIRE_KEY and not API_ACCESS_KEY:
+    raise ImproperlyConfigured(
+        "API_ACCESS_KEY must be configured when API_REQUIRE_KEY is true."
+    )
 
 
 # --------------------------------------------------
 # OPENROUTESERVICE CONFIGURATION
 # --------------------------------------------------
 
-OPENROUTE_API_KEY = os.getenv("OPENROUTE_API_KEY", "").strip()
-LOCATIONIQ_API_KEY = os.getenv("LOCATIONIQ_API_KEY", "")
-GEOCODING_PROVIDER = os.getenv("GEOCODING_PROVIDER", "ors").lower()
-MAPS_CONTACT_EMAIL = os.getenv("MAPS_CONTACT_EMAIL", "").strip()
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+OPENROUTE_API_KEY = os.getenv(
+    "OPENROUTE_API_KEY", ""
+).strip()
+
+LOCATIONIQ_API_KEY = os.getenv(
+    "LOCATIONIQ_API_KEY", ""
+).strip()
+
+GEOCODING_PROVIDER = os.getenv(
+    "GEOCODING_PROVIDER", "ors"
+).lower()
+
+MAPS_CONTACT_EMAIL = os.getenv(
+    "MAPS_CONTACT_EMAIL", ""
+).strip()
+
+GEMINI_API_KEY = os.getenv(
+    "GEMINI_API_KEY", ""
+).strip()
+
 GEMINI_MODEL = os.getenv(
     "GEMINI_MODEL",
     "gemini-3.5-flash-lite",
@@ -231,6 +370,12 @@ AUTH_PASSWORD_VALIDATORS = [
     {
         "NAME": (
             "django.contrib.auth.password_validation."
+            "CommonPasswordValidator"
+        ),
+    },
+    {
+        "NAME": (
+            "django.contrib.auth.password_validation."
             "NumericPasswordValidator"
         ),
     },
@@ -242,15 +387,12 @@ AUTH_PASSWORD_VALIDATORS = [
 # --------------------------------------------------
 
 REST_FRAMEWORK = {
-    # OpenAPI schema
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
 
-    # Authentication and permissions
     "DEFAULT_PERMISSION_CLASSES": [
         "api.permissions.APIKeyPermission",
     ],
 
-    # Request throttling
     "DEFAULT_THROTTLE_CLASSES": [
         "rest_framework.throttling.AnonRateThrottle",
         "rest_framework.throttling.UserRateThrottle",
@@ -261,17 +403,14 @@ REST_FRAMEWORK = {
         "user": "300/minute",
     },
 
-    # Pagination
     "DEFAULT_PAGINATION_CLASS": (
         "api.pagination.StandardResultsPagination"
     ),
 
     "PAGE_SIZE": 25,
 
-    # Centralized error handling
     "EXCEPTION_HANDLER": "api.exceptions.api_exception_handler",
 
-    # JSON responses by default
     "DEFAULT_RENDERER_CLASSES": [
         "rest_framework.renderers.JSONRenderer",
     ],
@@ -310,7 +449,7 @@ USE_TZ = True
 # STATIC FILES
 # --------------------------------------------------
 
-STATIC_URL = "static/"
+STATIC_URL = "/static/"
 
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
@@ -335,7 +474,9 @@ CACHES = {
 # EMAIL CONFIGURATION
 # --------------------------------------------------
 
-EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
+EMAIL_BACKEND = (
+    "django.core.mail.backends.console.EmailBackend"
+)
 
 
 # --------------------------------------------------
